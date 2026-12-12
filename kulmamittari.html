@@ -75,6 +75,7 @@
   body.filter { overflow: hidden; background: #000; }
   body.filter header, body.filter .panel, body.filter #chart, body.filter .stage > .note { display: none; }
   body.filter main { display: block; padding: 0; }
+  body.filter #placeholder { display: none; }
   body.filter #viewport { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
     aspect-ratio: auto !important; border-radius: 0; z-index: 10; }
   body.filter #filterBar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
@@ -83,9 +84,12 @@
     background: linear-gradient(transparent, rgba(0,0,0,.55)); }
   #filterBar button { font-size: 1rem; padding: .65rem 1rem; border-radius: 999px;
     background: rgba(27,32,39,.85); border-color: rgba(255,255,255,.25); }
+  #filterBar .filebtn { font-size: 1rem; padding: .65rem 1rem; border-radius: 999px;
+    background: #5c7cfa; border-color: #5c7cfa; }
+  #filterBar .filebtn[hidden] { display: none; }
   #filterBar button.recording { background: #e03131; border-color: #e03131; }
   body.filter #filterMsg:not(:empty) { display: block; position: fixed; z-index: 20; left: 50%; transform: translateX(-50%);
-    top: calc(1rem + env(safe-area-inset-top)); max-width: 90vw; text-align: center;
+    top: calc(1rem + env(safe-area-inset-top)); width: min(92vw, 34rem); text-align: left; line-height: 1.45;
     background: rgba(0,0,0,.7); padding: .5rem .9rem; border-radius: 8px; }
 </style>
 </head>
@@ -105,6 +109,7 @@
         Kuvaa mitattava raaja suoraan sivulta, koko raaja kuvassa.</div>
     </div>
     <div id="filterBar">
+      <label class="filebtn" id="fCapture" hidden>📹 Kuvaa video<input type="file" id="fCaptureInput" accept="video/*" capture="environment"></label>
       <button id="fFlip" title="Vaihda etu- ja takakameran välillä">⟲ Kamera</button>
       <button id="fRec" title="Tallenna video merkintöineen">● Tallenna</button>
       <button id="fCsv" title="Lataa ääriasennot CSV-tiedostona">CSV</button>
@@ -128,6 +133,7 @@
         <button id="camFront" disabled>Etukamera</button>
         <button id="camBack" disabled>Takakamera</button>
         <label class="filebtn" id="fileLabel">Videotiedosto…<input type="file" id="fileInput" accept="video/*" disabled></label>
+        <label class="filebtn" id="captureLabel" title="Avaa puhelimen oman kamerasovelluksen; video analysoidaan kehys kerrallaan">📹 Kuvaa video puhelimella…<input type="file" id="captureInput" accept="video/*" capture="environment"></label>
       </div>
       <div class="row">
         <button id="stopBtn" disabled>Pysäytä</button>
@@ -530,6 +536,7 @@ const tracker = new KM.Tracker({
 });
 
 let landmarker = null, POSE_CONNECTIONS = [];
+let modelReadyResolve; const modelReady = new Promise(r => (modelReadyResolve = r));
 let stream = null, sourceKind = null, mirror = false, running = false, stepping = false, sourceGen = 0;
 let startPerf = 0, lastTs = 0, lastVideoTime = -1, frameHandle = null, fileName = '';
 let fpsCount = 0, fpsSince = performance.now();
@@ -552,7 +559,8 @@ async function loadModel() {
     let delegate = 'GPU';
     try { landmarker = await make('GPU'); }
     catch (e) { console.warn('GPU ei käytettävissä, käytetään CPU:ta', e); delegate = 'CPU'; landmarker = await make('CPU'); }
-    setStatus(`Malli valmis (${delegate}). Valitse lähde.`);
+    modelReadyResolve();
+    if (!running) setStatus(`Malli valmis (${delegate}). Valitse lähde.`);
     for (const id of ['camFront', 'camBack', 'fileInput']) $(id).disabled = false;
   } catch (e) {
     console.error(e);
@@ -580,7 +588,8 @@ async function startCamera(facing) {
   stopSource();
   facingNow = facing;
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    setStatus('Kamera vaatii https-yhteyden (tai Chromessa tiedoston avaamisen tietokoneelta).');
+    cameraFailed('Suora kamerakuva vaatii, että sivu avataan https-osoitteesta. ' +
+      'Voit silti kuvata videon puhelimen kameralla (📹 Kuvaa video) ja analysoida sen.');
     return;
   }
   try {
@@ -588,9 +597,12 @@ async function startCamera(facing) {
       video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
     });
   } catch (e) {
-    setStatus('Kameraa ei saatu käyttöön: ' + (e.message || e.name));
-    return;
+    if (e.name === 'OverconstrainedError' || e.name === 'NotFoundError') {
+      try { stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); } catch (e2) { e = e2; }
+    }
+    if (!stream) { console.warn(e); cameraFailed(cameraErrorText(e)); return; }
   }
+  $('fCapture').hidden = true;
   const settings = stream.getVideoTracks()[0].getSettings();
   mirror = (settings.facingMode || facing) === 'user';
   sourceKind = 'camera';
@@ -600,12 +612,35 @@ async function startCamera(facing) {
   setStatus('Kamera käynnissä.');
 }
 
-async function startFile(file) {
+function cameraErrorText(e) {
+  const tail = ' Voit myös kuvata videon puhelimen kameralla (📹 Kuvaa video) ja analysoida sen.';
+  if (e.name === 'NotAllowedError' || e.name === 'SecurityError') {
+    if (window.self !== window.top)
+      return 'Kameran käyttö on estetty, koska sivu on avattu toisen sivun tai sovelluksen sisällä. Avaa sivu suoraan Chromessa tai Safarissa.' + tail;
+    return 'Kameran käyttö on estetty. Jos avasit sivun toisen sovelluksen (esim. Claude, Gmail tai WhatsApp) sisällä, ' +
+      'avaa se Chromessa tai Safarissa. Muuten salli kamera: osoiterivin kuvake → Luvat → Kamera, ' +
+      'ja tarkista puhelimen asetuksista, että selaimella on kameran käyttöoikeus.' + tail;
+  }
+  if (e.name === 'NotReadableError' || e.name === 'AbortError')
+    return 'Kamera on toisen sovelluksen käytössä. Sulje muut kameraa käyttävät sovellukset ja yritä uudelleen.' + tail;
+  if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError')
+    return 'Kameraa ei löytynyt.' + tail;
+  return 'Kameraa ei saatu käyttöön (' + (e.message || e.name) + ').' + tail;
+}
+function cameraFailed(msg) {
+  setStatus(msg);
+  $('fCapture').hidden = false;
+  $('placeholder').hidden = false;
+  $('placeholder').textContent = msg;
+}
+
+async function startFile(file, forceStep = false) {
   stopSource();
   mirror = false; sourceKind = 'file'; fileName = file.name;
   tracker.source = file.name;
   video.src = URL.createObjectURL(file);
-  const step = $('rate').value === 'step';
+  if (!landmarker) { setStatus('Odotetaan mallin latautumista…'); await modelReady; }
+  const step = forceStep || $('rate').value === 'step';
   if (!step) video.playbackRate = +$('rate').value;
   await begin(!step);
   if (step) stepThrough(sourceGen);
@@ -955,6 +990,9 @@ function baseName() {
 $('camFront').onclick = () => startCamera('user');
 $('camBack').onclick = () => startCamera('environment');
 $('fileInput').onchange = e => { const f = e.target.files[0]; if (f) startFile(f); e.target.value = ''; };
+// Puhelimen oma kamerasovellus: kuvattu video analysoidaan aina kehys kerrallaan.
+for (const id of ['captureInput', 'fCaptureInput'])
+  $(id).onchange = e => { const f = e.target.files[0]; if (f) startFile(f, true); e.target.value = ''; };
 $('stopBtn').onclick = () => { stopSource(); setStatus('Pysäytetty.'); };
 $('rate').onchange = () => { const v = $('rate').value; if (sourceKind === 'file' && v !== 'step') video.playbackRate = +v; };
 video.addEventListener('seeking', () => { if (!stepping) tracker.restartTracking(); });
