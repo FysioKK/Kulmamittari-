@@ -28,6 +28,8 @@
   #placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted);
     text-align: center; padding: 1rem; }
   #placeholder[hidden] { display: none; }
+  #viewport.error { aspect-ratio: auto !important; }
+  #viewport.error #placeholder { position: relative; z-index: 2; padding: 1.25rem; color: var(--text); }
   #chart { width: 100%; height: 170px; background: var(--panel); border-radius: 8px; display: block; }
   .panel { display: flex; flex-direction: column; gap: .75rem; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; }
@@ -588,7 +590,7 @@ async function startCamera(facing) {
   stopSource();
   facingNow = facing;
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-    cameraFailed('Suora kamerakuva vaatii, että sivu avataan https-osoitteesta. ' +
+    cameraFailed(OPENED_AS_FILE ? FILE_MSG : 'Suora kamerakuva vaatii, että sivu avataan https-osoitteesta. ' +
       'Voit silti kuvata videon puhelimen kameralla (📹 Kuvaa video) ja analysoida sen.');
     return;
   }
@@ -612,8 +614,14 @@ async function startCamera(facing) {
   setStatus('Kamera käynnissä.');
 }
 
+const OPENED_AS_FILE = /^(content|file):$/.test(location.protocol);
+const FILE_MSG = 'Sivu on avattu tiedostona (osoite alkaa content:// tai file://). Puhelimen selain ei anna kameraa ' +
+  'tiedostona avatulle sivulle, vaikka luvat olisivat päällä. Avaa sivu https-osoitteesta, tai kuvaa video ' +
+  'puhelimen kameralla alla olevasta napista: se toimii myös näin.';
+
 function cameraErrorText(e) {
   const tail = ' Voit myös kuvata videon puhelimen kameralla (📹 Kuvaa video) ja analysoida sen.';
+  if (OPENED_AS_FILE && (e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'NotSupportedError')) return FILE_MSG;
   if (e.name === 'NotAllowedError' || e.name === 'SecurityError') {
     if (window.self !== window.top)
       return 'Kameran käyttö on estetty, koska sivu on avattu toisen sivun tai sovelluksen sisällä. Avaa sivu suoraan Chromessa tai Safarissa.' + tail;
@@ -628,10 +636,20 @@ function cameraErrorText(e) {
   return 'Kameraa ei saatu käyttöön (' + (e.message || e.name) + ').' + tail;
 }
 function cameraFailed(msg) {
-  setStatus(msg);
+  $('status').textContent = 'Kamera ei käytössä, katso ohje alta.';
+  $('filterMsg').textContent = msg;
   $('fCapture').hidden = false;
-  $('placeholder').hidden = false;
-  $('placeholder').textContent = msg;
+  const ph = $('placeholder');
+  $('viewport').classList.add('error');
+  ph.hidden = false;
+  ph.textContent = '';
+  const box = document.createElement('div');
+  const p = document.createElement('p'); p.textContent = msg; p.style.margin = '0 0 1rem';
+  const btn = document.createElement('label');
+  btn.htmlFor = 'captureInput'; btn.className = 'filebtn'; btn.textContent = '📹 Kuvaa video puhelimella';
+  btn.style.cssText = 'background:var(--accent);border-color:var(--accent);color:#fff;padding:.6rem 1rem;display:inline-block';
+  box.append(p, btn);
+  ph.append(box);
 }
 
 async function startFile(file, forceStep = false) {
@@ -670,6 +688,7 @@ async function stepThrough(gen) {
 async function begin(autoplay = true) {
   video.classList.toggle('mirror', mirror);
   $('placeholder').hidden = true;
+  $('viewport').classList.remove('error');
   tracker.restartTracking();
   lastVideoTime = -1;
   if (autoplay) { try { await video.play(); } catch (e) { console.warn(e); } }
