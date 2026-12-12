@@ -12,6 +12,13 @@ It uses MediaPipe Pose Landmarker (Tasks Vision 0.10.14, `pose_landmarker_full`,
    A switch requires a 10° larger range that lasts at least 1 s. If nothing moves enough, the most visible joint is chosen.
 4. Download the results as CSV: "Ääriasennot" (extreme positions, one row per turning point) or "Jatkuva loki" (one row per frame).
 
+## Filter mode (phone)
+
+The "Suodintila" button, or the address ending `#suodin`, opens a full-screen camera view. The angle, the direction of
+movement, the rep count and the extreme positions are drawn on top of the picture. Buttons: switch camera,
+record video with the overlays (mp4/webm), download the CSV, close. Fullscreen and keeping the screen awake are
+switched on where the browser supports them.
+
 Film the limb straight from the side. The 2D measurement is indicative, roughly ±5–10°.
 
 ## Measurement logic

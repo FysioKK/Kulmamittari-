@@ -2,7 +2,8 @@
 <html lang="fi">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
 <title>Nivelkulmamittari</title>
 <style>
   :root {
@@ -68,6 +69,24 @@
   .note { color: var(--muted); font-size: .82rem; margin: 0; }
   details summary { cursor: pointer; color: var(--muted); }
   .settings { display: grid; grid-template-columns: 1fr auto; gap: .4rem .75rem; align-items: center; margin-top: .5rem; }
+
+  /* ---- Suodintila: koko näytön kamerakuva, mittaukset piirretään kuvan päälle ---- */
+  #filterBar, #filterMsg { display: none; }
+  body.filter { overflow: hidden; background: #000; }
+  body.filter header, body.filter .panel, body.filter #chart, body.filter .stage > .note { display: none; }
+  body.filter main { display: block; padding: 0; }
+  body.filter #viewport { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
+    aspect-ratio: auto !important; border-radius: 0; z-index: 10; }
+  body.filter #filterBar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+    justify-content: center; gap: .6rem; flex-wrap: wrap;
+    padding: .9rem .75rem calc(.9rem + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgba(0,0,0,.55)); }
+  #filterBar button { font-size: 1rem; padding: .65rem 1rem; border-radius: 999px;
+    background: rgba(27,32,39,.85); border-color: rgba(255,255,255,.25); }
+  #filterBar button.recording { background: #e03131; border-color: #e03131; }
+  body.filter #filterMsg:not(:empty) { display: block; position: fixed; z-index: 20; left: 50%; transform: translateX(-50%);
+    top: calc(1rem + env(safe-area-inset-top)); max-width: 90vw; text-align: center;
+    background: rgba(0,0,0,.7); padding: .5rem .9rem; border-radius: 8px; }
 </style>
 </head>
 <body>
@@ -85,6 +104,13 @@
       <div id="placeholder">Valitse lähde: kamera tai videotiedosto.<br>
         Kuvaa mitattava raaja suoraan sivulta, koko raaja kuvassa.</div>
     </div>
+    <div id="filterBar">
+      <button id="fFlip" title="Vaihda etu- ja takakameran välillä">⟲ Kamera</button>
+      <button id="fRec" title="Tallenna video merkintöineen">● Tallenna</button>
+      <button id="fCsv" title="Lataa ääriasennot CSV-tiedostona">CSV</button>
+      <button id="fExit" title="Takaisin mittausnäkymään">✕ Sulje</button>
+    </div>
+    <div id="filterMsg"></div>
     <canvas id="chart"></canvas>
     <p class="note">Kuvaaja: aktiivisen nivelen koukistus 20 s ajalta.
       <span style="color:var(--flex)">▼ maksimikoukistus</span>,
@@ -95,6 +121,9 @@
   <aside class="panel">
     <div class="card">
       <h2>Lähde</h2>
+      <div class="row">
+        <button id="filterBtn" class="primary grow">Suodintila: koko näytön kamera</button>
+      </div>
       <div class="row">
         <button id="camFront" disabled>Etukamera</button>
         <button id="camBack" disabled>Takakamera</button>
@@ -504,9 +533,10 @@ let landmarker = null, POSE_CONNECTIONS = [];
 let stream = null, sourceKind = null, mirror = false, running = false, stepping = false, sourceGen = 0;
 let startPerf = 0, lastTs = 0, lastVideoTime = -1, frameHandle = null, fileName = '';
 let fpsCount = 0, fpsSince = performance.now();
-let lastRenderKey = '';
+let lastT = 0, lastRenderKey = '', facingNow = 'environment', filterMode = false, wakeLock = null;
+let recorder = null, recChunks = [], recCanvas = null, recCtx = null, recStart = 0;
 
-function setStatus(s) { $('status').textContent = s; }
+function setStatus(s) { $('status').textContent = s; $('filterMsg').textContent = s; }
 
 // ---------- Malli ----------
 async function loadModel() {
@@ -532,6 +562,7 @@ async function loadModel() {
 
 // ---------- Lähteet ----------
 function stopSource() {
+  stopRecording();
   running = false; stepping = false; sourceGen++;
   if (frameHandle != null) {
     if (video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
@@ -547,6 +578,7 @@ function stopSource() {
 
 async function startCamera(facing) {
   stopSource();
+  facingNow = facing;
   if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     setStatus('Kamera vaatii https-yhteyden (tai Chromessa tiedoston avaamisen tietokoneelta).');
     return;
@@ -643,7 +675,10 @@ function processFrame(mediaTime) {
   const lm = res.landmarks && res.landmarks[0] ? res.landmarks[0] : null;
   const t = sourceKind === 'camera' ? (performance.now() - startPerf) / 1000 : mediaTime;
   tracker.update(lm, t, Date.now(), W, H);
+  lastT = t;
   drawOverlay(lm, W, H);
+  if (recorder) composeRecordingFrame(W, H);
+  if ($('filterMsg').textContent) $('filterMsg').textContent = '';
   drawChart(t);
   updateReadout(t);
   fpsCount++;
@@ -657,7 +692,11 @@ function processFrame(mediaTime) {
 // ---------- Piirto ----------
 function drawOverlay(lm, W, H) {
   octx.clearRect(0, 0, W, H);
-  if (!lm) return;
+  if (lm) drawPose(lm, W, H);
+  if (filterMode || recorder) drawHud(W, H);
+}
+
+function drawPose(lm, W, H) {
   const s = Math.max(W, H) / 800;
   const X = p => (mirror ? 1 - p.x : p.x) * W, Y = p => p.y * H;
   octx.lineCap = 'round';
@@ -687,6 +726,120 @@ function drawOverlay(lm, W, H) {
   octx.fillStyle = 'rgba(0,0,0,0.65)';
   octx.fillRect(tx - pad, ty - 22 * s, tw + 2 * pad, 30 * s);
   octx.fillStyle = col; octx.fillText(text, tx, ty);
+}
+
+// Mittaustiedot kuvan päälle (suodintila ja tallennettu video).
+function drawHud(W, H) {
+  const s = Math.min(W, H) / 400, c = tracker.active, pad = 10 * s;
+  const lines = [];
+  const label = !tracker.detected ? 'Henkilöä ei havaittu' : c ? c.label : '–';
+  octx.save();
+  octx.textBaseline = 'top';
+  const big = c && tracker.detected ? `${fmt0(c.ema)}°` : '–';
+  const dir = c && tracker.detected ? c.direction(lastT, tracker.opt.velThreshold) : '';
+  if (c) {
+    lines.push([`Toistot ${c.det.rep}`, '#e8ecf1']);
+    lines.push([`Max koukistus ${deg1(c.max)}`, '#ff6b6b']);
+    lines.push([`Max ojennus ${deg1(c.min)}`, '#4dabf7']);
+  }
+  const fSmall = `600 ${Math.round(15 * s)}px system-ui, sans-serif`;
+  const fBig = `700 ${Math.round(48 * s)}px system-ui, sans-serif`;
+  const fDir = `600 ${Math.round(18 * s)}px system-ui, sans-serif`;
+  const dirText = dir === 'koukistus' ? '↑ koukistus' : dir === 'ojennus' ? '↓ ojennus' : dir === 'paikallaan' ? '– paikallaan' : '';
+  octx.font = fSmall;
+  let w = octx.measureText(label).width;
+  for (const [l] of lines) w = Math.max(w, octx.measureText(l).width);
+  octx.font = fBig; w = Math.max(w, octx.measureText(big).width + 110 * s);
+  const lh = 20 * s, h = pad * 2 + lh + 54 * s + lines.length * lh;
+  const x0 = 12 * s, y0 = 12 * s;
+  octx.fillStyle = 'rgba(0,0,0,0.6)';
+  octx.fillRect(x0, y0, w + pad * 2, h);
+  let y = y0 + pad;
+  octx.font = fSmall; octx.fillStyle = '#e8ecf1'; octx.fillText(label, x0 + pad, y); y += lh;
+  octx.font = fBig; octx.fillStyle = c && c.valid ? '#ffffff' : '#ff9f1a'; octx.fillText(big, x0 + pad, y);
+  const bw = octx.measureText(big).width;
+  octx.font = fDir; octx.fillStyle = dir === 'koukistus' ? '#ff6b6b' : dir === 'ojennus' ? '#4dabf7' : '#93a0b0';
+  octx.fillText(dirText, x0 + pad + bw + 10 * s, y + 18 * s);
+  y += 54 * s;
+  octx.font = fSmall;
+  for (const [l, col] of lines) { octx.fillStyle = col; octx.fillText(l, x0 + pad, y); y += lh; }
+  if (recorder) {
+    const sec = Math.floor((performance.now() - recStart) / 1000);
+    const txt = `● REC ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    octx.font = fDir; const tw = octx.measureText(txt).width;
+    octx.fillStyle = 'rgba(0,0,0,0.6)'; octx.fillRect(W - tw - 32 * s, 12 * s, tw + 20 * s, 30 * s);
+    octx.fillStyle = '#ff4d4f'; octx.fillText(txt, W - tw - 22 * s, 18 * s);
+  }
+  octx.restore();
+}
+
+// ---------- Videon tallennus merkintöineen ----------
+function pickMime() {
+  if (!window.MediaRecorder) return null;
+  for (const m of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'])
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+function startRecording() {
+  const mime = pickMime();
+  if (mime === null || !HTMLCanvasElement.prototype.captureStream) { alert('Selain ei tue videon tallennusta.'); return; }
+  if (!running) { alert('Käynnistä kamera ensin.'); return; }
+  recCanvas = document.createElement('canvas');
+  recCanvas.width = video.videoWidth; recCanvas.height = video.videoHeight;
+  recCtx = recCanvas.getContext('2d');
+  composeRecordingFrame(recCanvas.width, recCanvas.height);
+  recChunks = [];
+  recorder = new MediaRecorder(recCanvas.captureStream(30), mime ? { mimeType: mime, videoBitsPerSecond: 4e6 } : undefined);
+  recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+  recorder.onstop = () => {
+    const type = recorder?.mimeType || mime || 'video/webm';
+    const blob = new Blob(recChunks, { type });
+    const ext = /mp4/.test(type) ? 'mp4' : 'webm';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `${baseName()}_video.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    recorder = null; recCanvas = null; recCtx = null;
+  };
+  recStart = performance.now();
+  recorder.start(1000);
+  $('fRec').textContent = '■ Lopeta'; $('fRec').classList.add('recording');
+}
+function stopRecording() {
+  if (!recorder) return;
+  if (recorder.state !== 'inactive') recorder.stop();
+  $('fRec').textContent = '● Tallenna'; $('fRec').classList.remove('recording');
+}
+function composeRecordingFrame(W, H) {
+  if (!recCtx || recCanvas.width !== W || recCanvas.height !== H) return;
+  recCtx.save();
+  if (mirror) { recCtx.translate(W, 0); recCtx.scale(-1, 1); }
+  recCtx.drawImage(video, 0, 0, W, H);
+  recCtx.restore();
+  recCtx.drawImage(overlay, 0, 0);
+}
+
+// ---------- Suodintila ----------
+async function requestWakeLock() {
+  try { if (navigator.wakeLock && filterMode) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* ei tuettu */ }
+}
+async function enterFilter() {
+  filterMode = true;
+  document.body.classList.add('filter');
+  if (location.hash !== '#suodin') history.replaceState(null, '', '#suodin');
+  try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); } catch (e) { /* esim. iPhone */ }
+  requestWakeLock();
+  if (!landmarker) setStatus('Ladataan mallia…');
+  if (!running || sourceKind !== 'camera') await startCamera(facingNow);
+}
+function exitFilter() {
+  stopRecording();
+  filterMode = false;
+  document.body.classList.remove('filter');
+  if (location.hash === '#suodin') history.replaceState(null, '', location.pathname + location.search);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  if (running) drawOverlay(null, overlay.width, overlay.height);
 }
 
 function drawChart(tNow) {
@@ -832,7 +985,15 @@ $('exportLog').onclick = () => {
   download(tracker.logCSV($('csvFmt').value), baseName() + '_loki.csv');
 };
 
-window.kulmamittari = { tracker, updateReadout, drawChart };   // vianetsintään konsolista
+$('filterBtn').onclick = enterFilter;
+$('fExit').onclick = exitFilter;
+$('fFlip').onclick = () => startCamera(facingNow === 'user' ? 'environment' : 'user');
+$('fRec').onclick = () => (recorder ? stopRecording() : startRecording());
+$('fCsv').onclick = () => $('exportEvents').click();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') requestWakeLock(); });
+if (location.hash === '#suodin') enterFilter();
+
+window.kulmamittari = { tracker, updateReadout, drawChart, drawOverlay };   // vianetsintään konsolista
 loadModel();
 </script>
 </body>
