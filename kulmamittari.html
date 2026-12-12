@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nivelkulmamittari</title>
+<style>
+  :root {
+    --bg: #12151a; --panel: #1b2027; --line: #2c333d; --text: #e8ecf1; --muted: #93a0b0;
+    --ok: #2ecc71; --warn: #ff9f1a; --flex: #ff6b6b; --ext: #4dabf7; --accent: #5c7cfa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap;
+    padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 1.15rem; margin: 0; }
+  #status { color: var(--muted); font-size: .9rem; }
+  #fps { margin-left: auto; color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 1rem; padding: 1rem; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .stage { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
+  #viewport { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000;
+    border-radius: 8px; overflow: hidden; }
+  #viewport video, #viewport canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  #viewport video.mirror { transform: scaleX(-1); }
+  #placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted);
+    text-align: center; padding: 1rem; }
+  #placeholder[hidden] { display: none; }
+  #chart { width: 100%; height: 170px; background: var(--panel); border-radius: 8px; display: block; }
+  .panel { display: flex; flex-direction: column; gap: .75rem; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .75rem; }
+  .card h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+    margin: 0 0 .5rem; font-weight: 600; }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+  .row + .row { margin-top: .5rem; }
+  label { color: var(--muted); font-size: .9rem; }
+  select, input[type=number], button, .filebtn {
+    font: inherit; color: var(--text); background: #252c35; border: 1px solid var(--line);
+    border-radius: 6px; padding: .35rem .6rem; }
+  input[type=number] { width: 5em; }
+  button, .filebtn { cursor: pointer; }
+  button:hover, .filebtn:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); }
+  .filebtn input { display: none; }
+  .filebtn:has(input:disabled) { opacity: .45; cursor: default; pointer-events: none; }
+  .grow { flex: 1; }
+  .big { font-size: 3rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+  .big.invalid { color: var(--warn); }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: .2rem .75rem; margin-top: .5rem;
+    font-variant-numeric: tabular-nums; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; }
+  #jointLabel { font-weight: 600; }
+  .tag { display: inline-block; font-size: .75rem; padding: .05rem .4rem; border-radius: 4px;
+    background: #2a3240; color: var(--muted); margin-left: .3rem; }
+  #dirNow { font-weight: 600; }
+  #dirNow.koukistus { color: var(--flex); }
+  #dirNow.ojennus { color: var(--ext); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: .9rem; }
+  th, td { text-align: right; padding: .2rem .35rem; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  .tablewrap { max-height: 220px; overflow: auto; }
+  td.flex { color: var(--flex); }
+  td.ext { color: var(--ext); }
+  .note { color: var(--muted); font-size: .82rem; margin: 0; }
+  details summary { cursor: pointer; color: var(--muted); }
+  .settings { display: grid; grid-template-columns: 1fr auto; gap: .4rem .75rem; align-items: center; margin-top: .5rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Nivelkulmamittari</h1>
+  <span id="status">Ladataan mallia…</span>
+  <span id="fps"></span>
+</header>
+
+<main>
+  <section class="stage">
+    <div id="viewport">
+      <video id="video" playsinline muted></video>
+      <canvas id="overlay"></canvas>
+      <div id="placeholder">Valitse lähde: kamera tai videotiedosto.<br>
+        Kuvaa mitattava raaja suoraan sivulta, koko raaja kuvassa.</div>
+    </div>
+    <canvas id="chart"></canvas>
+    <p class="note">Kuvaaja: aktiivisen nivelen koukistus 20 s ajalta.
+      <span style="color:var(--flex)">▼ maksimikoukistus</span>,
+      <span style="color:var(--ext)">▲ maksimiojennus</span>.
+      Oranssi = heikko näkyvyys (ei lasketa mukaan).</p>
+  </section>
+
+  <aside class="panel">
+    <div class="card">
+      <h2>Lähde</h2>
+      <div class="row">
+        <button id="camFront" disabled>Etukamera</button>
+        <button id="camBack" disabled>Takakamera</button>
+        <label class="filebtn" id="fileLabel">Videotiedosto…<input type="file" id="fileInput" accept="video/*" disabled></label>
+      </div>
+      <div class="row">
+        <button id="stopBtn" disabled>Pysäytä</button>
+        <label for="rate">Toistonopeus</label>
+        <select id="rate">
+          <option value="0.25">0,25×</option>
+          <option value="0.5">0,5×</option>
+          <option value="1" selected>1×</option>
+          <option value="step">Kehys kerrallaan (tarkin)</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Nivel</h2>
+      <div class="row">
+        <select id="jointSel" class="grow">
+          <option value="auto" selected>Automaattinen (eniten liikkuva)</option>
+          <option value="polvi">Polvi</option>
+          <option value="lonkka">Lonkka</option>
+          <option value="kyynarpaa">Kyynärpää</option>
+          <option value="olkapaa">Olkapää</option>
+        </select>
+        <select id="sideSel">
+          <option value="auto" selected>Puoli: auto</option>
+          <option value="R">Oikea</option>
+          <option value="L">Vasen</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Mittaus</h2>
+      <div><span id="jointLabel">–</span><span id="reasonLabel" class="tag" hidden></span></div>
+      <div class="row" style="align-items:flex-end; margin-top:.4rem">
+        <div class="big" id="angleNow">–</div><div style="padding-bottom:.3rem">° koukistus</div>
+      </div>
+      <dl class="kv">
+        <dt>Liikesuunta</dt><dd id="dirNow">–</dd>
+        <dt>Näkyvyys</dt><dd id="visNow">–</dd>
+        <dt>Max koukistus</dt><dd id="maxVal">–</dd>
+        <dt>Max ojennus (min)</dt><dd id="minVal">–</dd>
+      </dl>
+      <div class="row" style="margin-top:.6rem">
+        <button id="resetMinMax">Nollaa min/max</button>
+        <button id="newSession">Uusi mittaus</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Toistot <span id="repCount" class="tag">0</span></h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>#</th><th>Max koukistus</th><th>Max ojennus</th><th>Laajuus</th></tr></thead>
+          <tbody id="repBody"></tbody>
+        </table>
+      </div>
+      <p class="note" id="repSummary" style="margin-top:.4rem"></p>
+    </div>
+
+    <div class="card">
+      <h2>Vienti (CSV)</h2>
+      <div class="row">
+        <label for="exportScope">Nivelet</label>
+        <select id="exportScope" class="grow">
+          <option value="used" selected>Mitatut (olleet aktiivisina)</option>
+          <option value="active">Vain nykyinen</option>
+          <option value="all">Kaikki, joilla toistoja</option>
+        </select>
+      </div>
+      <div class="row">
+        <button id="exportEvents" class="primary">Ääriasennot</button>
+        <button id="exportLog">Jatkuva loki</button>
+      </div>
+      <p class="note" id="logInfo" style="margin-top:.4rem"></p>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Asetukset</summary>
+        <div class="settings">
+          <label for="hyst">Hystereesi, käännepisteen kynnys (°)</label>
+          <input type="number" id="hyst" min="2" max="40" step="1" value="8">
+          <label for="minMotion">Automaattisen tunnistuksen minimiliike (°)</label>
+          <input type="number" id="minMotion" min="3" max="90" step="1" value="15">
+          <label for="visTh">Näkyvyysraja (0–1)</label>
+          <input type="number" id="visTh" min="0" max="1" step="0.05" value="0.5">
+          <label for="csvFmt">CSV-muoto</label>
+          <select id="csvFmt">
+            <option value="fi" selected>Excel (fi): ; ja 1,5</option>
+            <option value="std">Standardi: , ja 1.5</option>
+          </select>
+        </div>
+      </details>
+    </div>
+
+    <p class="note">2D-mittaus: raaja on kuvattava suoraan sivulta, ja tulos on suuntaa antava (noin ±5–10°).
+      Kamera vaatii https-yhteyden (tai Chromessa tiedoston avaamisen tietokoneelta).
+      Malli (noin 10 Mt) ladataan verkosta.</p>
+  </aside>
+</main>
+
+<!-- ==================== Mittauslogiikka (ei riippuvuuksia) ==================== -->
+<script>
+(function () {
+  'use strict';
+
+  // [proksimaalinen, nivel, distaalinen] MediaPipe Pose -indekseinä.
+  // interior: true = näytetään sisäkulma sellaisenaan (olkapää: käsi vartalon vieressä ≈ 0°).
+  const JOINTS = {
+    polvi:     { name: 'Polvi',     L: [23, 25, 27], R: [24, 26, 28], interior: false },
+    lonkka:    { name: 'Lonkka',    L: [11, 23, 25], R: [12, 24, 26], interior: false },
+    kyynarpaa: { name: 'Kyynärpää', L: [11, 13, 15], R: [12, 14, 16], interior: false },
+    olkapaa:   { name: 'Olkapää',   L: [23, 11, 13], R: [24, 12, 14], interior: true  },
+  };
+  const JOINT_ORDER = ['polvi', 'lonkka', 'kyynarpaa', 'olkapaa'];
+  const SIDE_NAME = { L: 'vasen', R: 'oikea' };
+
+  function angleDeg(a, b, c) {
+    const v1x = a.x - b.x, v1y = a.y - b.y, v2x = c.x - b.x, v2y = c.y - b.y;
+    const n = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+    if (!n) return NaN;
+    const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / n));
+    return Math.acos(cos) * 180 / Math.PI;
+  }
+
+  // ---- Ääriasentojen tunnistus hystereesillä ----
+  // Käännepiste vahvistetaan, kun kulma on palannut ääriarvosta vähintään h astetta.
+  // Ääriarvoksi kirjataan todellinen huippu (ei vahvistushetken arvoa).
+  class ExtremaDetector {
+    constructor(h) { this.h = h; this.reset(); }
+    reset() { this.events = []; this.rep = 0; this.restart(); }
+    restart() { this.dir = 0; this.hi = null; this.lo = null; }
+    push(s) {
+      const h = this.h;
+      if (!this.hi) { this.hi = s; this.lo = s; return null; }
+      if (this.dir === 0) {
+        if (s.value > this.hi.value) this.hi = s;
+        if (s.value < this.lo.value) this.lo = s;
+        if (this.hi.value - this.lo.value >= h) {
+          if (this.lo.t <= this.hi.t) { this.dir = 1; return this._emit('min', this.lo); }
+          this.dir = -1; return this._emit('max', this.hi);
+        }
+        return null;
+      }
+      if (this.dir === 1) {
+        if (s.value >= this.hi.value) this.hi = s;
+        else if (this.hi.value - s.value >= h) {
+          const ev = this._emit('max', this.hi); this.dir = -1; this.lo = s; return ev;
+        }
+      } else {
+        if (s.value <= this.lo.value) this.lo = s;
+        else if (s.value - this.lo.value >= h) {
+          const ev = this._emit('min', this.lo); this.dir = 1; this.hi = s; return ev;
+        }
+      }
+      return null;
+    }
+    _emit(type, s) {
+      if (type === 'max') this.rep++;
+      const prev = this.events[this.events.length - 1];
+      const ev = {
+        type, t: s.t, wall: s.wall, value: s.value, vis: s.vis, src: s.src,
+        rep: this.rep,
+        motion: type === 'max' ? 'koukistus' : 'ojennus',
+        amplitude: prev ? Math.abs(s.value - prev.value) : null,
+      };
+      this.events.push(ev);
+      return ev;
+    }
+  }
+
+  class Channel {
+    constructor(joint, side, h) {
+      this.joint = joint; this.side = side; this.key = joint + '_' + side;
+      this.idx = JOINTS[joint][side];
+      this.label = JOINTS[joint].name + ' (' + SIDE_NAME[side] + ')';
+      this.det = new ExtremaDetector(h);
+      this.reset();
+    }
+    reset() {
+      this.det.reset(); this.ema = null; this.raw = NaN; this.vis = 0; this.visEma = 0;
+      this.valid = false; this.hist = []; this.min = null; this.max = null; this.lastRange = 0;
+    }
+    resetStats() { this.min = null; this.max = null; }
+    range(t, win) {
+      const v = [];
+      for (let i = this.hist.length - 1; i >= 0 && this.hist[i].t >= t - win; i--)
+        if (this.hist[i].ok) v.push(this.hist[i].v);
+      if (v.length < 5) return 0;
+      v.sort((a, b) => a - b);
+      const q = p => v[Math.min(v.length - 1, Math.max(0, Math.round(p * (v.length - 1))))];
+      return q(0.95) - q(0.05);
+    }
+    // Liikesuunta kulman muutosnopeudesta noin 0,3 s ikkunassa.
+    direction(t, vth) {
+      if (!this.valid || this.ema == null) return '';
+      let ref = null;
+      for (let i = this.hist.length - 1; i >= 0; i--) {
+        const e = this.hist[i];
+        if (e.t < t - 0.3) break;
+        if (e.ok) ref = e;
+      }
+      if (!ref || t - ref.t < 0.1) return 'paikallaan';
+      const v = (this.ema - ref.v) / (t - ref.t);
+      return v > vth ? 'koukistus' : v < -vth ? 'ojennus' : 'paikallaan';
+    }
+  }
+
+  class Tracker {
+    constructor(opt) {
+      this.opt = Object.assign({
+        hysteresis: 8, visThreshold: 0.5, minMotion: 15, rangeWindow: 5, traceWindow: 30,
+        switchMargin: 10, switchHold: 1.0, velThreshold: 8, maxLog: 500000,
+      }, opt || {});
+      this.jointSel = 'auto'; this.sideSel = 'auto'; this.source = '';
+      this.channels = [];
+      for (const j of JOINT_ORDER) for (const s of ['R', 'L'])
+        this.channels.push(new Channel(j, s, this.opt.hysteresis));
+      this.byKey = Object.fromEntries(this.channels.map(c => [c.key, c]));
+      this.reset();
+    }
+    reset() {
+      for (const c of this.channels) c.reset();
+      this.active = null; this.reason = ''; this.used = new Set(); this.log = [];
+      this.logTruncated = false; this.detected = false; this.switchCand = null; this.switchSince = 0; this.eventSeq = 0;
+    }
+    resetStats() { for (const c of this.channels) c.resetStats(); }
+    // Lähteen vaihto tai videon kelaus: aikajana katkeaa, mutta tallennetut tulokset säilyvät.
+    restartTracking() {
+      for (const c of this.channels) { c.ema = null; c.hist = []; c.det.restart(); }
+      this.switchCand = null;
+    }
+    setHysteresis(h) { this.opt.hysteresis = h; for (const c of this.channels) c.det.h = h; }
+    setSelection(joint, side) {
+      this.jointSel = joint; this.sideSel = side; this.active = null; this.reason = ''; this.switchCand = null;
+    }
+    candidates() {
+      return this.channels.filter(c =>
+        (this.jointSel === 'auto' || c.joint === this.jointSel) &&
+        (this.sideSel === 'auto' || c.side === this.sideSel));
+    }
+
+    // lm: 33 maamerkkiä {x, y, visibility} normalisoituina (0–1), tai null jos henkilöä ei havaittu.
+    update(lm, t, wall, W, H) {
+      const o = this.opt;
+      for (const c of this.channels) {
+        if (!lm) { c.valid = false; c.raw = NaN; c.vis = 0; c.visEma *= 0.9; continue; }
+        const [ia, ib, ic] = c.idx;
+        const P = i => ({ x: lm[i].x * W, y: lm[i].y * H });
+        const V = i => (lm[i].visibility == null ? 1 : lm[i].visibility);
+        const vis = Math.min(V(ia), V(ib), V(ic));
+        const interior = angleDeg(P(ia), P(ib), P(ic));
+        c.vis = vis;
+        c.visEma = 0.8 * c.visEma + 0.2 * vis;
+        if (!isFinite(interior)) { c.valid = false; c.raw = NaN; continue; }
+        c.raw = JOINTS[c.joint].interior ? interior : 180 - interior;
+        c.ema = c.ema == null ? c.raw : 0.6 * c.ema + 0.4 * c.raw;
+        c.valid = vis >= o.visThreshold;
+        c.hist.push({ t, v: c.ema, ok: c.valid });
+        while (c.hist.length && c.hist[0].t < t - o.traceWindow) c.hist.shift();
+        if (c.valid) {
+          if (c.min == null || c.ema < c.min) c.min = c.ema;
+          if (c.max == null || c.ema > c.max) c.max = c.ema;
+          const ev = c.det.push({ t, wall, value: c.ema, vis, src: this.source });
+          if (ev) ev.seq = ++this.eventSeq;
+        }
+      }
+      this.detected = !!lm;
+      if (lm) this.selectActive(t);   // ilman havaintoa pidetään edellinen valinta
+      this.logFrame(t, wall, !!lm);
+    }
+
+    setActive(c, reason) {
+      this.active = c; this.reason = reason;
+      if (c) this.used.add(c.key);
+    }
+
+    // Aktiivinen nivel: valintaan sopivista se, jonka kulma vaihtelee eniten (p95–p5, 5 s ikkuna).
+    // Vaihto vaatii selvän eron ja sen kestämisen, jotta valinta ei poukkoile.
+    // Jos mikään ei liiku riittävästi, valitaan näkyvin.
+    selectActive(t) {
+      const o = this.opt, cands = this.candidates();
+      if (!cands.length) { this.setActive(null, ''); return; }
+      if (cands.length === 1) { this.setActive(cands[0], 'valittu'); return; }
+      let best = null, bestR = -1;
+      for (const c of cands) {
+        c.lastRange = c.range(t, o.rangeWindow);
+        if (c.lastRange > bestR) { bestR = c.lastRange; best = c; }
+      }
+      const cur = this.active && cands.includes(this.active) ? this.active : null;
+      if (bestR >= o.minMotion) {
+        if (!cur || this.reason !== 'liike') { this.setActive(best, 'liike'); this.switchCand = null; return; }
+        if (best !== cur && bestR > cur.lastRange + o.switchMargin) {
+          if (this.switchCand !== best) { this.switchCand = best; this.switchSince = t; }
+          else if (t - this.switchSince >= o.switchHold) { this.setActive(best, 'liike'); this.switchCand = null; }
+        } else this.switchCand = null;
+      } else if (!cur || this.reason === 'näkyvyys') {
+        let mv = cands[0];
+        for (const c of cands) if (c.visEma > mv.visEma) mv = c;
+        this.setActive(mv, 'näkyvyys');
+      }
+    }
+
+    logFrame(t, wall, detected) {
+      if (this.log.length >= this.opt.maxLog) { this.logTruncated = true; return; }
+      const a = this.active;
+      this.log.push({
+        t, wall, src: this.source, detected,
+        key: a ? a.key : null,
+        v: a && a.ema != null && detected ? a.ema : null,
+        raw: a && detected ? a.raw : null,
+        dir: a && detected ? a.direction(t, this.opt.velThreshold) : '',
+        vis: a && detected ? a.vis : null,
+        ok: !!(a && a.valid),
+        rep: a ? a.det.rep : null,
+        all: this.channels.map(c => (detected && c.valid ? c.ema : null)),
+      });
+    }
+
+    exportChannels(scope) {
+      if (scope === 'active') return this.active ? [this.active] : [];
+      if (scope === 'all') return this.channels.filter(c => c.det.events.length);
+      return this.channels.filter(c => this.used.has(c.key) && c.det.events.length);
+    }
+
+    eventsCSV(fmt, scope) {
+      const rows = [];
+      for (const c of this.exportChannels(scope))
+        for (const e of c.det.events) rows.push([e, c]);
+      rows.sort((a, b) => a[0].seq - b[0].seq);
+      const header = ['aikaleima', 'aika_s', 'lähde', 'toisto_nro', 'nivel', 'puoli', 'liikesuunta',
+        'ääriasento', 'kulma_aste', 'liikelaajuus_aste', 'näkyvyys'];
+      return toCSV(header, rows.map(([e, c]) => [
+        localStamp(e.wall), num(e.t, 3), e.src, e.rep, JOINTS[c.joint].name, SIDE_NAME[c.side],
+        e.motion, e.type, num(e.value, 1), num(e.amplitude, 1), num(e.vis, 2),
+      ]), fmt);
+    }
+
+    logCSV(fmt) {
+      const header = ['aikaleima', 'aika_s', 'lähde', 'henkilö_havaittu', 'nivel', 'puoli', 'kulma_aste',
+        'kulma_raaka_aste', 'liikesuunta', 'näkyvyys', 'kelvollinen', 'toisto_nro']
+        .concat(this.channels.map(c => c.key.replace('kyynarpaa', 'kyynärpää').replace('olkapaa', 'olkapää')
+          .replace('_L', '_vasen').replace('_R', '_oikea')));
+      return toCSV(header, this.log.map(r => {
+        const c = r.key ? this.byKey[r.key] : null;
+        return [localStamp(r.wall), num(r.t, 3), r.src, r.detected ? 1 : 0,
+          c ? JOINTS[c.joint].name : '', c ? SIDE_NAME[c.side] : '',
+          num(r.v, 1), num(r.raw, 1), r.dir, num(r.vis, 2), r.ok ? 1 : 0, r.rep == null ? '' : r.rep,
+        ].concat(r.all.map(v => num(v, 1)));
+      }), fmt);
+    }
+  }
+
+  // ---- CSV ----
+  function num(v, d) { return v == null || !isFinite(v) ? '' : { v, d }; }
+  function toCSV(header, rows, fmt) {
+    const sep = fmt === 'std' ? ',' : ';', dec = fmt === 'std' ? '.' : ',';
+    const cell = x => {
+      if (x && typeof x === 'object') return x.v.toFixed(x.d).replace('.', dec);
+      const s = x == null ? '' : String(x);
+      return /[";,\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const lines = [header.map(cell).join(sep)];
+    for (const r of rows) lines.push(r.map(cell).join(sep));
+    return '﻿' + lines.join('\r\n') + '\r\n';   // BOM: Excel tunnistaa UTF-8:n (ä, ö)
+  }
+  function pad(n, w) { return String(n).padStart(w || 2, '0'); }
+  function localStamp(ms) {
+    if (ms == null) return '';
+    const d = new Date(ms);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '.' + pad(d.getMilliseconds(), 3);
+  }
+  function fileStamp(ms) {
+    const d = new Date(ms);
+    return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '_' +
+      pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  }
+
+  window.KM = { JOINTS, JOINT_ORDER, SIDE_NAME, angleDeg, ExtremaDetector, Tracker, toCSV, localStamp, fileStamp };
+})();
+</script>
+
+<!-- ==================== Sovellus: kamera, MediaPipe, piirto ja käyttöliittymä ==================== -->
+<script type="module">
+const MP_VERSION = '0.10.14';
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+
+const $ = id => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
+const chart = $('chart'), cctx = chart.getContext('2d');
+const fmt1 = v => (v == null || !isFinite(v) ? '–' : v.toFixed(1).replace('.', ','));
+const deg1 = v => (v == null || !isFinite(v) ? '–' : fmt1(v) + '°');
+const fmt0 = v => (v == null || !isFinite(v) ? '–' : Math.round(v).toString());
+
+const tracker = new KM.Tracker({
+  hysteresis: +$('hyst').value, minMotion: +$('minMotion').value, visThreshold: +$('visTh').value,
+});
+
+let landmarker = null, POSE_CONNECTIONS = [];
+let stream = null, sourceKind = null, mirror = false, running = false, stepping = false, sourceGen = 0;
+let startPerf = 0, lastTs = 0, lastVideoTime = -1, frameHandle = null, fileName = '';
+let fpsCount = 0, fpsSince = performance.now();
+let lastRenderKey = '';
+
+function setStatus(s) { $('status').textContent = s; }
+
+// ---------- Malli ----------
+async function loadModel() {
+  try {
+    const { FilesetResolver, PoseLandmarker } = await import(`${MP_BASE}/vision_bundle.mjs`);
+    POSE_CONNECTIONS = PoseLandmarker.POSE_CONNECTIONS || [];
+    const fileset = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+    const make = delegate => PoseLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: MODEL_URL, delegate },
+      runningMode: 'VIDEO', numPoses: 1,
+      minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+    });
+    let delegate = 'GPU';
+    try { landmarker = await make('GPU'); }
+    catch (e) { console.warn('GPU ei käytettävissä, käytetään CPU:ta', e); delegate = 'CPU'; landmarker = await make('CPU'); }
+    setStatus(`Malli valmis (${delegate}). Valitse lähde.`);
+    for (const id of ['camFront', 'camBack', 'fileInput']) $(id).disabled = false;
+  } catch (e) {
+    console.error(e);
+    setStatus('Mallin lataus epäonnistui: ' + (e.message || e) + '. Tarkista verkkoyhteys.');
+  }
+}
+
+// ---------- Lähteet ----------
+function stopSource() {
+  running = false; stepping = false; sourceGen++;
+  if (frameHandle != null) {
+    if (video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameHandle);
+    cancelAnimationFrame(frameHandle);
+    frameHandle = null;
+  }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  video.pause();
+  if (video.src) { URL.revokeObjectURL(video.src); video.removeAttribute('src'); }
+  video.srcObject = null;
+  $('stopBtn').disabled = true;
+}
+
+async function startCamera(facing) {
+  stopSource();
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+    setStatus('Kamera vaatii https-yhteyden (tai Chromessa tiedoston avaamisen tietokoneelta).');
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,
+    });
+  } catch (e) {
+    setStatus('Kameraa ei saatu käyttöön: ' + (e.message || e.name));
+    return;
+  }
+  const settings = stream.getVideoTracks()[0].getSettings();
+  mirror = (settings.facingMode || facing) === 'user';
+  sourceKind = 'camera';
+  tracker.source = facing === 'user' ? 'etukamera' : 'takakamera';
+  video.srcObject = stream;
+  await begin();
+  setStatus('Kamera käynnissä.');
+}
+
+async function startFile(file) {
+  stopSource();
+  mirror = false; sourceKind = 'file'; fileName = file.name;
+  tracker.source = file.name;
+  video.src = URL.createObjectURL(file);
+  const step = $('rate').value === 'step';
+  if (!step) video.playbackRate = +$('rate').value;
+  await begin(!step);
+  if (step) stepThrough(sourceGen);
+  else setStatus(`Analysoidaan: ${file.name}`);
+}
+
+// Tarkka analyysi: video käydään läpi kehys kerrallaan (1/30 s), joten hidaskaan laite ei ohita kehyksiä.
+async function stepThrough(gen) {
+  const dur = video.duration;
+  if (!isFinite(dur) || dur <= 0) {
+    setStatus('Videon kestoa ei saatu selville. Valitse toistonopeus ja avaa video uudelleen.');
+    return;
+  }
+  stepping = true;
+  const dt = 1 / 30, n = Math.floor(dur / dt);
+  for (let i = 0; i <= n; i++) {
+    const t = Math.min(i * dt, dur - 0.001);
+    await new Promise(r => { video.addEventListener('seeked', r, { once: true }); video.currentTime = t; });
+    if (gen !== sourceGen) return;
+    processFrame(t);
+    if (i % 15 === 0) setStatus(`Analysoidaan kehys kerrallaan: ${Math.round(100 * i / n)} % (${fileName})`);
+  }
+  stepping = false;
+  setStatus(`Video analysoitu: ${fileName}`);
+}
+
+async function begin(autoplay = true) {
+  video.classList.toggle('mirror', mirror);
+  $('placeholder').hidden = true;
+  tracker.restartTracking();
+  lastVideoTime = -1;
+  if (autoplay) { try { await video.play(); } catch (e) { console.warn(e); } }
+  await new Promise(r => (video.readyState >= 1 ? r() : video.addEventListener('loadedmetadata', r, { once: true })));
+  overlay.width = video.videoWidth; overlay.height = video.videoHeight;
+  $('viewport').style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  startPerf = performance.now();
+  running = true;
+  $('stopBtn').disabled = false;
+  if (autoplay) scheduleNext();
+}
+
+function scheduleNext() {
+  if (!running) return;
+  if (video.requestVideoFrameCallback) frameHandle = video.requestVideoFrameCallback(onVideoFrame);
+  else frameHandle = requestAnimationFrame(onAnimFrame);
+}
+function onVideoFrame(_now, meta) { processFrame(meta.mediaTime); scheduleNext(); }
+function onAnimFrame() {
+  if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime; processFrame(video.currentTime);
+  }
+  scheduleNext();
+}
+
+// ---------- Kehyksen käsittely ----------
+function processFrame(mediaTime) {
+  if (!landmarker || !running || video.readyState < 2) return;
+  const W = video.videoWidth, H = video.videoHeight;
+  if (!W || !H) return;
+  if (overlay.width !== W || overlay.height !== H) { overlay.width = W; overlay.height = H; }
+  let ts = performance.now();
+  if (ts <= lastTs) ts = lastTs + 1;      // MediaPipe vaatii kasvavat aikaleimat
+  lastTs = ts;
+  let res;
+  try { res = landmarker.detectForVideo(video, ts); }
+  catch (e) { console.error(e); return; }
+  const lm = res.landmarks && res.landmarks[0] ? res.landmarks[0] : null;
+  const t = sourceKind === 'camera' ? (performance.now() - startPerf) / 1000 : mediaTime;
+  tracker.update(lm, t, Date.now(), W, H);
+  drawOverlay(lm, W, H);
+  drawChart(t);
+  updateReadout(t);
+  fpsCount++;
+  const now = performance.now();
+  if (now - fpsSince > 1000) {
+    $('fps').textContent = `${Math.round(fpsCount * 1000 / (now - fpsSince))} fps`;
+    fpsCount = 0; fpsSince = now;
+  }
+}
+
+// ---------- Piirto ----------
+function drawOverlay(lm, W, H) {
+  octx.clearRect(0, 0, W, H);
+  if (!lm) return;
+  const s = Math.max(W, H) / 800;
+  const X = p => (mirror ? 1 - p.x : p.x) * W, Y = p => p.y * H;
+  octx.lineCap = 'round';
+  octx.strokeStyle = 'rgba(255,255,255,0.35)'; octx.lineWidth = 2 * s;
+  octx.beginPath();
+  for (const { start, end } of POSE_CONNECTIONS) {
+    octx.moveTo(X(lm[start]), Y(lm[start])); octx.lineTo(X(lm[end]), Y(lm[end]));
+  }
+  octx.stroke();
+
+  const c = tracker.active;
+  if (!c) return;
+  const [a, b, d] = c.idx.map(i => lm[i]);
+  const col = c.valid ? '#2ecc71' : '#ff9f1a';
+  octx.strokeStyle = col; octx.lineWidth = 6 * s;
+  octx.beginPath();
+  octx.moveTo(X(a), Y(a)); octx.lineTo(X(b), Y(b)); octx.lineTo(X(d), Y(d));
+  octx.stroke();
+  octx.fillStyle = col;
+  for (const p of [a, b, d]) { octx.beginPath(); octx.arc(X(p), Y(p), 7 * s, 0, Math.PI * 2); octx.fill(); }
+
+  const text = `${c.label}  ${fmt0(c.ema)}°`;
+  octx.font = `600 ${Math.round(20 * s)}px system-ui, sans-serif`;
+  const tw = octx.measureText(text).width, pad = 6 * s;
+  let tx = X(b) + 14 * s, ty = Y(b) - 14 * s;
+  tx = Math.min(tx, W - tw - 2 * pad); ty = Math.max(ty, 28 * s);
+  octx.fillStyle = 'rgba(0,0,0,0.65)';
+  octx.fillRect(tx - pad, ty - 22 * s, tw + 2 * pad, 30 * s);
+  octx.fillStyle = col; octx.fillText(text, tx, ty);
+}
+
+function drawChart(tNow) {
+  const dpr = window.devicePixelRatio || 1;
+  const cw = Math.round(chart.clientWidth * dpr), ch = Math.round(chart.clientHeight * dpr);
+  if (chart.width !== cw || chart.height !== ch) { chart.width = cw; chart.height = ch; }
+  cctx.clearRect(0, 0, cw, ch);
+  const c = tracker.active;
+  if (!c) return;
+  const span = 20, t0 = tNow - span;
+  const pts = c.hist.filter(e => e.t >= t0);
+  let lo = 0, hi = 90;
+  for (const e of pts) if (e.ok) { lo = Math.min(lo, e.v - 5); hi = Math.max(hi, e.v + 5); }
+  const padL = 34 * dpr, padR = 8 * dpr, padT = 8 * dpr, padB = 18 * dpr;
+  const px = t => padL + (t - t0) / span * (cw - padL - padR);
+  const py = v => padT + (hi - v) / (hi - lo) * (ch - padT - padB);
+
+  cctx.font = `${11 * dpr}px system-ui, sans-serif`;
+  cctx.fillStyle = '#93a0b0'; cctx.strokeStyle = '#2c333d'; cctx.lineWidth = 1 * dpr;
+  for (let g = Math.ceil(lo / 30) * 30; g <= hi; g += 30) {
+    cctx.beginPath(); cctx.moveTo(padL, py(g)); cctx.lineTo(cw - padR, py(g)); cctx.stroke();
+    cctx.fillText(`${g}°`, 4 * dpr, py(g) + 4 * dpr);
+  }
+  cctx.fillText(`−${span} s`, padL, ch - 4 * dpr);
+
+  cctx.lineWidth = 2 * dpr;
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1], q = pts[i];
+    if (q.t - p.t > 1) continue;
+    cctx.strokeStyle = p.ok && q.ok ? '#5c7cfa' : '#ff9f1a';
+    cctx.beginPath(); cctx.moveTo(px(p.t), py(p.v)); cctx.lineTo(px(q.t), py(q.v)); cctx.stroke();
+  }
+  const r = 5 * dpr;
+  for (const e of c.det.events) {
+    if (e.t < t0 || e.t > tNow) continue;
+    const x = px(e.t), y = py(e.value);
+    cctx.fillStyle = e.type === 'max' ? '#ff6b6b' : '#4dabf7';
+    cctx.beginPath();
+    if (e.type === 'max') { cctx.moveTo(x, y - r - 3 * dpr); cctx.lineTo(x - r, y - 3 * dpr - r * 2.2); cctx.lineTo(x + r, y - 3 * dpr - r * 2.2); }
+    else { cctx.moveTo(x, y + r + 3 * dpr); cctx.lineTo(x - r, y + 3 * dpr + r * 2.2); cctx.lineTo(x + r, y + 3 * dpr + r * 2.2); }
+    cctx.fill();
+  }
+}
+
+// ---------- Lukemat ----------
+const REASON_TEXT = { liike: 'tunnistettu liikkeestä', 'näkyvyys': 'näkyvin', valittu: 'valittu' };
+
+function updateReadout(t) {
+  const c = tracker.active;
+  $('jointLabel').textContent = !tracker.detected ? 'Henkilöä ei havaittu' : c ? c.label : '–';
+  const rl = $('reasonLabel');
+  rl.hidden = !c || !tracker.detected; rl.textContent = REASON_TEXT[tracker.reason] || '';
+  const an = $('angleNow');
+  an.textContent = c ? fmt0(c.ema) : '–';
+  an.classList.toggle('invalid', !!c && !c.valid);
+  const dir = c ? c.direction(t, tracker.opt.velThreshold) : '';
+  const dn = $('dirNow');
+  dn.textContent = dir === 'koukistus' ? '↑ koukistus' : dir === 'ojennus' ? '↓ ojennus' : dir === 'paikallaan' ? '– paikallaan' : '–';
+  dn.className = dir;
+  $('visNow').textContent = c ? c.vis.toFixed(2).replace('.', ',') + (c.valid ? '' : ' (heikko)') : '–';
+  $('maxVal').textContent = c ? deg1(c.max) : '–';
+  $('minVal').textContent = c ? deg1(c.min) : '–';
+  const n = tracker.log.length;
+  $('logInfo').textContent = `Lokissa ${n} kehystä` + (tracker.logTruncated ? ' (raja täynnä)' : '') + '.';
+  renderReps();
+}
+
+function renderReps() {
+  const c = tracker.active;
+  const key = c ? c.key + ':' + c.det.events.length : '';
+  if (key === lastRenderKey) return;
+  lastRenderKey = key;
+  const body = $('repBody');
+  body.textContent = '';
+  if (!c) { $('repCount').textContent = '0'; $('repSummary').textContent = ''; return; }
+  const reps = new Map();
+  for (const e of c.det.events) {
+    if (!reps.has(e.rep)) reps.set(e.rep, {});
+    reps.get(e.rep)[e.type] = e.value;
+  }
+  const keys = [...reps.keys()].sort((a, b) => b - a).slice(0, 100);
+  for (const k of keys) {
+    const r = reps.get(k), tr = document.createElement('tr');
+    const rom = r.max != null && r.min != null ? r.max - r.min : null;
+    for (const [txt, cls] of [[k === 0 ? 'alku' : k, ''], [fmt1(r.max), 'flex'], [fmt1(r.min), 'ext'], [fmt1(rom), '']]) {
+      const td = document.createElement('td'); td.textContent = txt; if (cls) td.className = cls; tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+  $('repCount').textContent = String(c.det.rep);
+  const maxes = c.det.events.filter(e => e.type === 'max').map(e => e.value);
+  const mins = c.det.events.filter(e => e.type === 'min').map(e => e.value);
+  $('repSummary').textContent = maxes.length
+    ? `Koukistus: ka ${fmt1(maxes.reduce((a, b) => a + b, 0) / maxes.length)}°, paras ${fmt1(Math.max(...maxes))}°` +
+      (mins.length ? ` · Ojennus: paras ${fmt1(Math.min(...mins))}°` : '')
+    : (mins.length ? `Lähtöasento ${fmt1(mins[0])}°` : '');
+}
+
+// ---------- Vienti ----------
+function download(text, name) {
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function baseName() {
+  const stem = sourceKind === 'file' && fileName ? '_' + fileName.replace(/\.[^.]+$/, '').replace(/[^\w\-äöåÄÖÅ]+/g, '_') : '';
+  return `kulmamittari${stem}_${KM.fileStamp(Date.now())}`;
+}
+
+// ---------- Tapahtumat ----------
+$('camFront').onclick = () => startCamera('user');
+$('camBack').onclick = () => startCamera('environment');
+$('fileInput').onchange = e => { const f = e.target.files[0]; if (f) startFile(f); e.target.value = ''; };
+$('stopBtn').onclick = () => { stopSource(); setStatus('Pysäytetty.'); };
+$('rate').onchange = () => { const v = $('rate').value; if (sourceKind === 'file' && v !== 'step') video.playbackRate = +v; };
+video.addEventListener('seeking', () => { if (!stepping) tracker.restartTracking(); });
+video.addEventListener('ended', () => { if (sourceKind === 'file') setStatus(`Video analysoitu: ${fileName}`); });
+
+function applySelection() { tracker.setSelection($('jointSel').value, $('sideSel').value); lastRenderKey = ''; }
+$('jointSel').onchange = applySelection;
+$('sideSel').onchange = applySelection;
+
+$('resetMinMax').onclick = () => tracker.resetStats();
+$('newSession').onclick = () => {
+  if (tracker.log.length && !confirm('Tyhjennetäänkö kaikki toistot, min/max-arvot ja loki?')) return;
+  tracker.reset(); tracker.restartTracking(); lastRenderKey = ''; renderReps();
+  $('logInfo').textContent = '';
+};
+
+$('hyst').onchange = e => tracker.setHysteresis(Math.max(1, +e.target.value || 8));
+$('minMotion').onchange = e => { tracker.opt.minMotion = Math.max(1, +e.target.value || 15); };
+$('visTh').onchange = e => { tracker.opt.visThreshold = Math.min(1, Math.max(0, +e.target.value)); };
+
+$('exportEvents').onclick = () => {
+  const scope = $('exportScope').value;
+  if (!tracker.exportChannels(scope).length) { alert('Ei tallennettuja ääriasentoja vielä.'); return; }
+  download(tracker.eventsCSV($('csvFmt').value, scope), baseName() + '_aariasennot.csv');
+};
+$('exportLog').onclick = () => {
+  if (!tracker.log.length) { alert('Loki on tyhjä.'); return; }
+  download(tracker.logCSV($('csvFmt').value), baseName() + '_loki.csv');
+};
+
+window.kulmamittari = { tracker, updateReadout, drawChart };   // vianetsintään konsolista
+loadModel();
+</script>
+</body>
+</html>
